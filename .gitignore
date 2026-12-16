@@ -1,5 +1,4 @@
 .build/
 build/
-spike/out/
 .DS_Store
 scripts/.signing-identity

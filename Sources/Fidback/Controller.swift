@@ -16,7 +16,8 @@ final class Controller {
     private(set) var active = false
     var onActiveChange: ((Bool) -> Void)?
 
-    /// Picking Text arms it: the next click places a note, no fn needed (clicking through would end the view).
+    /// Picking Text or Frame arms it: the next click places a note or starts a frame, no fn needed
+    /// (clicking through would end the view).
     var tool: Tool = .pen {
         didSet {
             hud.model.tool = tool
@@ -28,9 +29,12 @@ final class Controller {
     /// The app you were marking up. Focus coming back to it (after a text note) is not a screen change.
     private var viewApp: pid_t?
     var swatch: Swatch = .red { didSet { hud.model.swatch = swatch } }
-    var effectiveTool: Tool { CGEventSource.flagsState(.combinedSessionState).contains(.maskShift) ? .arrow : tool }
+    var effectiveTool: Tool { tool != .frame && CGEventSource.flagsState(.combinedSessionState).contains(.maskShift) ? .arrow : tool }
+    private var armed: Bool { tool == .text || tool == .frame }
+    /// The part of one display shots keep. Stays across views until cleared.
+    private(set) var framing: (display: CGDirectDisplayID, rect: CGRect)?
 
-    private var placed: [(display: CGDirectDisplayID, mark: Mark)] = []
+    private var sheet = Sheet<CGDirectDisplayID>()
     private var overlays: [OverlayPanel] = []
     private var background: Task<[CGDirectDisplayID: CGImage], Never>?
     private var shots: [URL] = []
@@ -55,24 +59,37 @@ final class Controller {
         hud.model.onUndo = { [weak self] in self?.undo() }
         hud.model.onCopy = { [weak self] in self?.finish() }
         hud.model.onDiscard = { [weak self] in self?.discard() }
+        hud.model.onClearFrame = { [weak self] in self?.clearFrame() }
     }
 
     var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    func marks(on display: CGDirectDisplayID) -> [Mark] {
-        placed.filter { $0.display == display }.map(\.mark)
-    }
+    func marks(on display: CGDirectDisplayID) -> [Mark] { sheet.marks(on: display) }
 
     func add(_ mark: Mark, on display: CGDirectDisplayID) {
-        placed.append((display, mark))
+        sheet.add(mark, on: display)
         hud.model.hasInk = true
         overlay(display)?.ink.needsDisplay = true
     }
 
     func undo() {
-        guard let last = placed.popLast() else { return }
-        hud.model.hasInk = !placed.isEmpty
-        overlay(last.display)?.ink.needsDisplay = true
+        guard let display = sheet.undo() else { return }
+        hud.model.hasInk = !sheet.isEmpty
+        overlay(display)?.ink.needsDisplay = true
+    }
+
+    /// A frame was drawn or adjusted: it replaces any other, and the pen comes back so clicks reach your app.
+    func setFrame(_ rect: CGRect, on display: CGDirectDisplayID) {
+        framing = (display, rect)
+        for o in overlays { o.ink.showFrame(o.displayID == display ? rect : nil) }
+        hud.model.hasFrame = true
+        if tool == .frame { tool = .pen }
+    }
+
+    func clearFrame() {
+        framing = nil
+        overlays.forEach { $0.ink.showFrame(nil) }
+        hud.model.hasFrame = false
     }
 
     private func overlay(_ display: CGDirectDisplayID) -> OverlayPanel? {
@@ -94,15 +111,15 @@ final class Controller {
             return
         }
         active = true
-        placed = []
+        sheet = Sheet()
         shots = []
         thumbs = []
         background = nil
+        framing = nil
         fnDown = false
         tool = .pen
 
-        overlays = NSScreen.screens.map { OverlayPanel(screen: $0, controller: self) }
-        overlays.forEach { $0.orderFrontRegardless() }
+        buildOverlays()
         hud.model.reset(tool: tool, swatch: swatch)
         hud.show(on: .withMouse)
 
@@ -117,6 +134,9 @@ final class Controller {
             MainActor.assumeIsolated { self?.screenWillChange() }
         }) { monitors.append(m) }
         let center = NSWorkspace.shared.notificationCenter
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        })
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 // Fidback itself coming forward (the welcome window) is not a screen change.
@@ -130,6 +150,34 @@ final class Controller {
         }
         undoKey = HotKey(keyCode: kVK_ANSI_Z, modifiers: cmdKey | optionKey) { [weak self] in self?.undo() }
         onActiveChange?(true)
+    }
+
+    private func buildOverlays() {
+        overlays = NSScreen.screens.map { OverlayPanel(screen: $0, controller: self) }
+        overlays.forEach { $0.orderFrontRegardless() }
+    }
+
+    /// A display was added, removed or resized: save the view on the old layout, then rebuild for the new one.
+    private func screensChanged() {
+        // Not tested whether this fires without a real layout change; if it does, the view should not end for it.
+        let layout = NSScreen.screens.map { "\($0.displayID) \($0.frame)" }
+        guard active, layout != overlays.map({ "\($0.displayID) \($0.frame)" }) else { return }
+        endAllEditing(restoreFocus: false)
+        if !sheet.isEmpty, background != nil { commitView() }
+        clearFrame()  // drawn on the old layout
+        sheet = Sheet()  // ink with no capture can't be placed on the new layout
+        hud.model.hasInk = false
+        background = nil
+        let old = overlays
+        let pending = chain
+        buildOverlays()
+        updateCapture()
+        hud.show(on: .withMouse)
+        Task { @MainActor in
+            await pending?.value
+            try? await Task.sleep(for: .milliseconds(700))  // let the last shot finish flying
+            old.forEach { $0.orderOut(nil) }
+        }
     }
 
     private func tick() {
@@ -155,12 +203,13 @@ final class Controller {
         viewApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
-    /// The overlay catches the mouse while fn is held or Text is armed; otherwise clicks go to your app.
+    /// The overlay catches the mouse while fn is held or Text/Frame is armed; otherwise clicks go to your app.
     private func updateCapture() {
-        let on = fnDown || tool == .text
+        let on = fnDown || armed
         for o in overlays {
             o.setCapturing(on)
             o.ink.setDrawing(on, swatch: swatch)
+            o.ink.setFrameEditing(tool == .frame)
         }
         hud.model.drawing = on
     }
@@ -178,8 +227,8 @@ final class Controller {
         tick()  // the 60 Hz poll can be a frame behind a fast release-and-click
         guard active, !fnDown else { return }
         endAllEditing(restoreFocus: false)
-        if tool == .text { tool = .pen }
-        if placed.isEmpty {
+        if armed { tool = .pen }
+        if sheet.isEmpty {
             background = nil
         } else if background != nil {
             commitView()
@@ -193,23 +242,26 @@ final class Controller {
         let id = commits
         commits += 1
         // Each commit keeps its own ink, so a quick second scroll can't mix two views.
-        let inkByDisplay = Dictionary(grouping: placed, by: \.display).mapValues { $0.map(\.mark) }
-        placed = []
+        let inkByDisplay = sheet.take()
+        // These overlays, not whatever exists when the task runs: a display change may rebuild them meanwhile.
+        let targets = overlays
+        let crop = framing
         background = nil
         hud.model.hasInk = false
         hud.model.pending += inkByDisplay.count
-        for o in overlays { o.ink.frozen[id] = inkByDisplay[o.displayID] }
+        for o in targets { o.ink.frozen[id] = inkByDisplay[o.displayID] }
 
         let previous = chain
         chain = Task { @MainActor in
             await previous?.value
             let captured = await backgroundTask?.value ?? [:]
-            for o in overlays {
+            for o in targets {
                 guard let ink = inkByDisplay[o.displayID] else { continue }
+                let area = crop?.display == o.displayID ? crop?.rect : nil
                 guard let folder, let bg = captured[o.displayID],
-                      let shot = Ink.composite(background: bg, pointSize: o.frame.size, marks: ink) else {
+                      let shot = Ink.composite(background: bg, pointSize: o.frame.size, marks: ink, crop: area) else {
                     // Never lose ink: put it back and say why.
-                    placed.insert(contentsOf: ink.map { (o.displayID, $0) }, at: 0)
+                    sheet.restore(ink, on: o.displayID)
                     o.ink.frozen[id] = nil
                     hud.model.pending -= 1
                     hud.model.hasInk = true
@@ -218,7 +270,7 @@ final class Controller {
                 }
                 // Fly first: the ink shouldn't sit over the scrolled page while the PNG encodes.
                 o.ink.frozen[id] = nil
-                o.ink.fly(shot, to: hud.stackRect(in: o), reduceMotion: reduceMotion)
+                o.ink.fly(shot, from: area ?? o.ink.bounds, to: hud.stackRect(in: o), reduceMotion: reduceMotion)
                 let name = "fidback-\(shots.count + 1).png"
                 let saved = await Task.detached(priority: .userInitiated) { () -> URL? in
                     guard let data = Shots.png(shot) else { return nil }
@@ -235,7 +287,7 @@ final class Controller {
                     continue
                 }
                 shots.append(saved)
-                let thumb = NSImage(cgImage: Shots.thumbnail(shot, maxPixels: 480) ?? shot, size: NSSize(width: o.frame.width, height: o.frame.height))
+                let thumb = NSImage(cgImage: Shots.thumbnail(shot, maxPixels: 480) ?? shot, size: area?.size ?? o.frame.size)
                 thumbs.append(thumb)
                 // Let the shot land before the stack bumps.
                 DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.42)) {
@@ -255,7 +307,7 @@ final class Controller {
             fnReleased()
         }
         endAllEditing(restoreFocus: true)
-        if copying, !placed.isEmpty {
+        if copying, !sheet.isEmpty {
             // A failed capture left ink without a background: try once more now.
             if background == nil { background = Task { await Capture.displays() } }
             commitView()
@@ -280,8 +332,8 @@ final class Controller {
             overlays = []
             hud.hide()
             chain = nil
-            let lostInk = copying && !placed.isEmpty
-            placed = []
+            let lostInk = copying && !sheet.isEmpty
+            sheet = Sheet()
             if copying, !shots.isEmpty {
                 Shots.copy(shots)
                 toast.showCopied(thumbs: thumbs, files: shots)

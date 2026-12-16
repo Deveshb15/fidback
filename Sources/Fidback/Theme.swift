@@ -25,10 +25,15 @@ extension Swatch {
 
 /// Mascot art from the app bundle, or the repo's `Resources/art` when run from `swift run`.
 enum Art {
+    private static var cache: [String: NSImage] = [:]
+
+    /// Cached: SwiftUI asks again on every redraw of the HUD.
     static func image(_ name: String) -> NSImage? {
-        if let url = Bundle.main.url(forResource: name, withExtension: "png") { return NSImage(contentsOf: url) }
+        if let hit = cache[name] { return hit }
         let dev = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/art/\(name).png")
-        return NSImage(contentsOf: dev)
+        let image = Bundle.main.url(forResource: name, withExtension: "png").flatMap(NSImage.init(contentsOf:)) ?? NSImage(contentsOf: dev)
+        cache[name] = image
+        return image
     }
 }
 

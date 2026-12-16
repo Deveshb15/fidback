@@ -148,3 +148,16 @@ Owner check (the section 1 predicate): open Fidback, allow Screen Recording, reo
 | Date | Decision | Why |
 |---|---|---|
 | 2026-12-16 | **Picking Text arms it:** the next click places a note without fn; Return/Esc goes back to the pen. Focus returning to the app you were marking up is not a screen change | Owner report: scribbling, then switching to Text took a shot. Clicking without fn to place the note passed through to the app and counted as a screen change, and ending a note handed focus back to the app, which looked like an app switch |
+| 2026-12-16 | **Audit fixes (ponytail-audit #2–#8):** old sessions pruned at launch (30 days, Fidback-named folders only); on-screen ink moved into a tested `Sheet` type in FidbackCore; a display change mid-session saves the current view and rebuilds overlays for the new layout; mascot art cached; clipboard spike removed (results are recorded above); relaunch passes the app path as a shell argument | Shots folder grew forever, session logic had no tests, ink landed on the wrong display after plugging in or unplugging a monitor (reviewer #9) |
+
+| Step | Check | Result |
+|---|---|---|
+| Audit fixes | `swift build`; `swift test` (adds `Sheet` undo/take/restore and prune tests) | Build clean; 13/13 pass. Display hot-plug mid-session **not tested** (needs a real monitor plugged in during a session) |
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-16 | **Frame tool:** a fourth toolbar button. Picking it arms it (no fn), you drag a rectangle, the outside dims, and shots of that display keep only the frame. The frame stays across views until **Clear** (a pill above the HUD). Drag a corner to resize, inside to move, outside for a new one. A display change clears it | Owner: "if I had to screenshot a particular part that should be possible". Owner picked the Frame tool and "stays until cleared" over auto-crop-to-ink and pick-area-at-start. Pattern from macOS ⇧⌘5 and CleanShot X (dimmed outside, handles, size label) |
+
+| Step | Check | Result |
+|---|---|---|
+| Frame tool | `swift test` (crop keeps the right pixels at 2x, drag rect ignores clicks and stays on the display, move stops at edges); `--render-ui` HUD frame-armed, framed, discard and `shot-framed.png`, by eye | 15/15 pass. HUD panel widened 640 → 720 because the Discard confirm wrapped "2 shots". The on-screen dim, handles and size label are AppKit layers, **not rendered or tested** without a real screen |

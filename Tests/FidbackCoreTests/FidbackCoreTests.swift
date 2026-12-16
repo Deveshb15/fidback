@@ -39,6 +39,29 @@ final class FidbackCoreTests: XCTestCase {
         XCTAssertEqual(Int(bg.r), Int(corner.r), accuracy: 2)
     }
 
+    func testCropKeepsOnlyTheFramedPartAtFullResolution() {
+        let size = CGSize(width: 200, height: 100)
+        // A red dot at (60, 40) and the frame from (40, 20), 80 × 50 points.
+        let marks: [Mark] = [.stroke([CGPoint(x: 58, y: 40), CGPoint(x: 62, y: 40)], .red)]
+        let out = Ink.composite(background: background(points: size), pointSize: size, marks: marks,
+                                crop: CGRect(x: 40, y: 20, width: 80, height: 50))!
+        XCTAssertEqual(out.width, 160)
+        XCTAssertEqual(out.height, 100)
+        // Inside the frame the dot is 20pt from the left, 20pt from the bottom: pixel (40, 100 - 40).
+        let ink = pixel(out, 40, 60)
+        XCTAssertGreaterThan(ink.r, 200)
+        XCTAssertLessThan(ink.g, 120)
+    }
+
+    func testFramingIgnoresClicksAndStaysOnTheDisplay() {
+        let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        XCTAssertNil(Framing.rect(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 110, y: 300), in: display))
+        XCTAssertEqual(Framing.rect(from: CGPoint(x: 1400, y: 50), to: CGPoint(x: 1300, y: -40), in: display),
+                       CGRect(x: 1300, y: 0, width: 100, height: 50))
+        XCTAssertEqual(Framing.moved(CGRect(x: 1300, y: 10, width: 100, height: 50), by: CGVector(dx: 500, dy: -100), in: display),
+                       CGRect(x: 1340, y: 0, width: 100, height: 50))
+    }
+
     func testTextStickerIsFilledWithItsSwatch() {
         let size = CGSize(width: 300, height: 100)
         let marks: [Mark] = [.text("Too much padding", at: CGPoint(x: 20, y: 50), .blue)]
@@ -119,5 +142,65 @@ final class SessionFolderTests: XCTestCase {
         XCTAssertNotEqual(a, b)
         XCTAssertTrue(b.lastPathComponent.hasSuffix("(2)"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: b.path))
+    }
+}
+
+final class PruneTests: XCTestCase {
+    func testPruneDeletesOnlyOldSessionFolders() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: parent) }
+        let now = Date()
+        let fresh = try Shots.newSessionFolder(now: now, parent: parent)
+        let old = try Shots.newSessionFolder(now: now.addingTimeInterval(-40 * 86_400), parent: parent)
+        let oldDup = try Shots.newSessionFolder(now: now.addingTimeInterval(-40 * 86_400), parent: parent)
+        let mine = parent.appendingPathComponent("my notes")
+        try fm.createDirectory(at: mine, withIntermediateDirectories: false)
+
+        Shots.prune(olderThan: 30, now: now, parent: parent)
+
+        XCTAssertTrue(fm.fileExists(atPath: fresh.path))
+        XCTAssertTrue(fm.fileExists(atPath: mine.path))
+        XCTAssertFalse(fm.fileExists(atPath: old.path))
+        XCTAssertFalse(fm.fileExists(atPath: oldDup.path), "the \"(2)\" copy of an old session goes too")
+    }
+}
+
+final class SheetTests: XCTestCase {
+    private func dot(_ x: CGFloat) -> Mark { .stroke([CGPoint(x: x, y: 0)], .red) }
+    private func xs(_ marks: [Mark]) -> [CGFloat] {
+        marks.map { if case .stroke(let p, _) = $0 { return p[0].x }; return -1 }
+    }
+
+    func testUndoRemovesLastMarkAcrossDisplays() {
+        var s = Sheet<Int>()
+        s.add(dot(1), on: 1)
+        s.add(dot(2), on: 2)
+        XCTAssertEqual(s.undo(), 2)
+        XCTAssertEqual(s.undo(), 1)
+        XCTAssertNil(s.undo())
+        XCTAssertTrue(s.isEmpty)
+    }
+
+    func testTakeGroupsByDisplayAndEmpties() {
+        var s = Sheet<Int>()
+        s.add(dot(1), on: 1)
+        s.add(dot(2), on: 2)
+        s.add(dot(3), on: 1)
+        let taken = s.take()
+        XCTAssertEqual(xs(taken[1]!), [1, 3])
+        XCTAssertEqual(xs(taken[2]!), [2])
+        XCTAssertTrue(s.isEmpty)
+    }
+
+    func testRestoreGoesUnderNewerInk() {
+        var s = Sheet<Int>()
+        s.add(dot(1), on: 1)
+        let failed = s.take()[1]!
+        s.add(dot(9), on: 1)  // drawn while the shot was saving
+        s.restore(failed, on: 1)
+        XCTAssertEqual(xs(s.marks(on: 1)), [1, 9])
+        XCTAssertEqual(s.undo(), 1)
+        XCTAssertEqual(xs(s.marks(on: 1)), [1], "undo takes the newest mark first")
     }
 }

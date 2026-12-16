@@ -24,6 +24,19 @@ public enum Shots {
         }
     }
 
+    /// Deletes sessions older than `days`. Only folders Fidback named (a session date) are touched.
+    public static func prune(olderThan days: Int = 30, now: Date = Date(), parent: URL = root) {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: parent.path)) ?? [] {
+            // "2026-12-16 at 15.42.10" or "… (2)": the date is the first 22 characters.
+            guard let date = f.date(from: String(name.prefix(22))), date < cutoff else { continue }
+            try? fm.removeItem(at: parent.appendingPathComponent(name))
+        }
+    }
+
     public static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }

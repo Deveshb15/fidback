@@ -12,6 +12,8 @@ final class HUDModel: ObservableObject {
     @Published var pending = 0
     @Published var visible = false
     @Published var confirmingDiscard = false
+    /// Shots keep only the framed part of the screen.
+    @Published var hasFrame = false
     /// The shot stack's frame in the hosting window (SwiftUI global space, top-left origin).
     var stackFrame: CGRect = .zero
 
@@ -20,6 +22,7 @@ final class HUDModel: ObservableObject {
     var onUndo: () -> Void = {}
     var onCopy: () -> Void = {}
     var onDiscard: () -> Void = {}
+    var onClearFrame: () -> Void = {}
 
     /// Shots the Copy button will hand over: the saved ones plus the view you're drawing on.
     var copyCount: Int { thumbs.count + pending + (hasInk ? 1 : 0) }
@@ -32,6 +35,7 @@ final class HUDModel: ObservableObject {
         thumbs = []
         pending = 0
         confirmingDiscard = false
+        hasFrame = false
     }
 
     func add(_ thumb: NSImage) {
@@ -50,6 +54,7 @@ final class HUDController {
     private var screen: NSScreen?
 
     func show(on screen: NSScreen) {
+        panel?.orderOut(nil)
         self.screen = screen
         let hosting = FirstMouseHostingView(rootView: HUDView(m: model))
         let panel = FloatingPanel(frame: .zero, level: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1))
@@ -65,7 +70,7 @@ final class HUDController {
     /// The panel hugs the HUD (plus room for its shadow) and stays centred near the bottom of the screen.
     func layout() {
         guard let panel, let hosting, let screen else { return }
-        let size = NSSize(width: 640, height: 120)
+        let size = NSSize(width: 720, height: 120)
         let frame = screen.visibleFrame
         panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.minY + 8, width: size.width, height: size.height), display: true)
         hosting.frame = NSRect(origin: .zero, size: size)
@@ -134,20 +139,28 @@ struct HUDView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
-            if m.tool == .text {
-                Text("Click anywhere to add a note · Return to finish")
-                    .font(Theme.rounded(12, .medium))
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 12).frame(height: 26)
-                    .background(Capsule(style: .continuous).fill(Theme.surface.opacity(0.96)))
-                    .overlay(Capsule(style: .continuous).strokeBorder(Theme.hairline))
-                    .fixedSize()
-                    .offset(y: -36)
-                    .transition(.opacity.combined(with: .offset(y: 6)))
-                    .allowsHitTesting(false)
+            Group {
+                if m.tool == .text {
+                    Hint(text: "Click anywhere to add a note · Return to finish")
+                } else if m.tool == .frame {
+                    Hint(text: m.hasFrame ? "Drag a corner to resize, inside to move, outside for a new frame" : "Drag around the part your shots should keep")
+                } else if m.hasFrame {
+                    Hint(text: "Shots keep only the framed part") {
+                        Button("Clear") { m.onClearFrame() }
+                            .buttonStyle(PressStyle())
+                            .font(Theme.rounded(12, .semibold))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 9).frame(height: 20)
+                            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
+                            .help("Shots go back to the whole screen")
+                    }
+                }
             }
+            .offset(y: -36)
+            .transition(.opacity.combined(with: .offset(y: 6)))
         }
         .animation(Theme.settle, value: m.tool)
+        .animation(Theme.settle, value: m.hasFrame)
         .shadow(color: m.drawing ? m.swatch.color.opacity(0.35) : .clear, radius: 14)
         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
         .animation(.easeOut(duration: 0.15), value: m.drawing)
@@ -158,6 +171,30 @@ struct HUDView: View {
         .padding(.bottom, 16)
         .environment(\.colorScheme, .dark)
     }
+}
+
+/// A small pill above the HUD that says what a click will do now.
+private struct Hint<Accessory: View>: View {
+    let text: String
+    @ViewBuilder var accessory: () -> Accessory
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .font(Theme.rounded(12, .medium))
+                .foregroundStyle(Theme.text)
+            accessory()
+        }
+        .padding(.leading, 12).padding(.trailing, Accessory.self == EmptyView.self ? 12 : 3).frame(height: 26)
+        .background(Capsule(style: .continuous).fill(Theme.surface.opacity(0.96)))
+        .overlay(Capsule(style: .continuous).strokeBorder(Theme.hairline))
+        .fixedSize()
+        .allowsHitTesting(Accessory.self != EmptyView.self)
+    }
+}
+
+extension Hint where Accessory == EmptyView {
+    init(text: String) { self.init(text: text) { EmptyView() } }
 }
 
 private struct Sep: View {
@@ -175,6 +212,7 @@ private struct ToolButton: View {
         case .pen: "scribble"
         case .arrow: "arrow.up.right"
         case .text: "textformat"
+        case .frame: "rectangle.dashed"
         }
     }
 
@@ -183,6 +221,7 @@ private struct ToolButton: View {
         case .pen: "Pen"
         case .arrow: "Arrow (or hold ⇧ while drawing)"
         case .text: "Text note"
+        case .frame: "Frame: shots keep only the part you drag around"
         }
     }
 

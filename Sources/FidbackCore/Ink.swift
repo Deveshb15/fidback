@@ -1,7 +1,7 @@
 import AppKit
 
 public enum Tool: String, CaseIterable, Identifiable {
-    case pen, arrow, text
+    case pen, arrow, text, frame
     public var id: String { rawValue }
 }
 
@@ -135,7 +135,8 @@ public enum Ink {
     }
 
     /// The finished shot: the captured display with the ink drawn over it at full pixel resolution.
-    public static func composite(background: CGImage, pointSize: CGSize, marks: [Mark]) -> CGImage? {
+    /// `crop`: the framed part to keep, in the same display points as the marks. Nil keeps the whole display.
+    public static func composite(background: CGImage, pointSize: CGSize, marks: [Mark], crop: CGRect? = nil) -> CGImage? {
         let w = background.width, h = background.height
         let space = background.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -143,6 +144,30 @@ public enum Ink {
         ctx.draw(background, in: CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: CGFloat(w) / pointSize.width, y: CGFloat(h) / pointSize.height)
         draw(marks, in: ctx)
-        return ctx.makeImage()
+        let image = ctx.makeImage()
+        guard let crop else { return image }
+        let sx = CGFloat(w) / pointSize.width, sy = CGFloat(h) / pointSize.height
+        // Marks are bottom-left origin; image pixels are top-left.
+        let px = CGRect(x: crop.minX * sx, y: (pointSize.height - crop.maxY) * sy, width: crop.width * sx, height: crop.height * sy)
+        return image?.cropping(to: px.integral)
+    }
+}
+
+/// The part of a display that shots keep.
+public enum Framing {
+    public static let minSide: CGFloat = 24
+
+    /// The rectangle between two drag points, kept on the display. Nil when it's too small to mean anything (a click).
+    public static func rect(from a: CGPoint, to b: CGPoint, in bounds: CGRect) -> CGRect? {
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)).intersection(bounds)
+        guard !r.isNull, r.width >= minSide, r.height >= minSide else { return nil }
+        return r
+    }
+
+    /// `rect` moved by a drag, stopped at the display's edges.
+    public static func moved(_ rect: CGRect, by d: CGVector, in bounds: CGRect) -> CGRect {
+        let x = min(max(rect.minX + d.dx, bounds.minX), bounds.maxX - rect.width)
+        let y = min(max(rect.minY + d.dy, bounds.minY), bounds.maxY - rect.height)
+        return CGRect(origin: CGPoint(x: x, y: y), size: rect.size)
     }
 }

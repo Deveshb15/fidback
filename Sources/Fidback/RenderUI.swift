@@ -14,13 +14,15 @@ enum RenderUI {
             let m = HUDModel()
             m.visible = true
             setup(m)
-            save(HUDView(m: m).frame(width: 640, height: 120).background(backdrop), "hud-\(name)", dir)
+            save(HUDView(m: m).frame(width: 720, height: 120).background(backdrop), "hud-\(name)", dir)
         }
         hud("empty") { _ in }
         hud("drawing") { $0.drawing = true; $0.hasInk = true }
         hud("shots") { $0.thumbs = [thumb, thumb, thumb]; $0.hasInk = true; $0.tool = .arrow; $0.swatch = .blue }
         hud("discard") { $0.thumbs = [thumb, thumb]; $0.confirmingDiscard = true }
         hud("text-armed") { $0.tool = .text; $0.drawing = true; $0.hasInk = true }
+        hud("frame-armed") { $0.tool = .frame; $0.drawing = true }
+        hud("framed") { $0.hasFrame = true; $0.hasInk = true; $0.thumbs = [thumb] }
 
         func toast(_ name: String, _ kind: ToastModel.Kind) {
             let m = ToastModel()
@@ -50,6 +52,10 @@ enum RenderUI {
         ]
         if let shot = Ink.composite(background: page, pointSize: CGSize(width: 1440, height: 900), marks: marks), let data = Shots.png(shot) {
             try? data.write(to: dir.appendingPathComponent("shot-composite.png"))
+        }
+        if let shot = Ink.composite(background: page, pointSize: CGSize(width: 1440, height: 900), marks: marks,
+                                    crop: CGRect(x: 80, y: 360, width: 700, height: 340)), let data = Shots.png(shot) {
+            try? data.write(to: dir.appendingPathComponent("shot-framed.png"))
         }
         print("rendered to \(dir.path)")
     }

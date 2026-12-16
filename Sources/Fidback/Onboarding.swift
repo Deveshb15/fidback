@@ -30,7 +30,7 @@ final class OnboardingModel: ObservableObject {
         let path = Bundle.main.bundlePath
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = ["-c", "sleep 0.6; open \"\(path)\""]
+        task.arguments = ["-c", "sleep 0.6; open \"$0\"", path]
         try? task.run()
         NSApp.terminate(nil)
     }
